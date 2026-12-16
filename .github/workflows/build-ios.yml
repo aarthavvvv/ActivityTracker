@@ -1,0 +1,89 @@
+# Builds an UNSIGNED Tempo.ipa on a GitHub macOS machine.
+# AltStore / SideStore signs it with your Apple ID when you install it.
+# Run it from the repo's Actions tab: "Build iOS IPA" -> "Run workflow".
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Use the newest Xcode on the runner
+        run: |
+          XC=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Run logic tests
+        run: node --experimental-strip-types --no-warnings tests/logic.test.ts
+
+      - name: Generate the native iOS project
+        run: npx expo prebuild --platform ios --clean --no-install
+        env:
+          CI: 1
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install
+
+      - name: Build (Release, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/Tempo.xcworkspace \
+            -scheme Tempo \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Tempo.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tail -n 200
+
+      # AltStore reads app-group permissions from the app's existing signature.
+      # An unsigned build has none, so ad-hoc sign the app and widget with the App Group.
+      # AltStore then registers the group for your Apple ID and re-signs everything.
+      - name: Ad-hoc sign with App Group entitlement
+        run: |
+          APP=build/Tempo.xcarchive/Products/Applications/Tempo.app
+          cat > ent.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.application-groups</key>
+            <array><string>group.com.aarthav.tempo</string></array>
+          </dict></plist>
+          PLIST
+          echo "Extensions:"; ls "$APP/PlugIns"
+          find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -exec codesign -f -s - {} \;
+          for ext in "$APP"/PlugIns/*.appex; do codesign -f -s - --entitlements ent.plist "$ext"; done
+          codesign -f -s - --entitlements ent.plist "$APP"
+          codesign -d --entitlements - "$APP"
+          codesign -d --entitlements - "$APP"/PlugIns/*.appex
+
+      - name: Package Tempo.ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Tempo.xcarchive/Products/Applications/Tempo.app Payload/
+          zip -qry Tempo.ipa Payload
+          ls -lh Tempo.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tempo-ipa
+          path: Tempo.ipa
+          retention-days: 30

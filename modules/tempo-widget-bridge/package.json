@@ -1,0 +1,10 @@
+{
+  "name": "tempo-widget-bridge",
+  "version": "1.0.0",
+  "description": "Shares Tempo data with the iOS widgets through the App Group",
+  "main": "index.ts",
+  "license": "MIT",
+  "author": "Aarthav",
+  "homepage": "https://example.invalid/tempo",
+  "private": true
+}
